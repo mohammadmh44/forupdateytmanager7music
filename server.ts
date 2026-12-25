@@ -1284,7 +1284,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="YouTube-Manager-Offline.html"; filename*=UTF-8\'\'YouTube-Manager-Offline.html'
+        'attachment; filename="index.html"; filename*=UTF-8\'\'index.html'
       );
       return res.sendFile(distHtml);
     } catch (err: any) {

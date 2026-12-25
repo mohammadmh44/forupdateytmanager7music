@@ -56,6 +56,16 @@ import {
   collectFactoryResetKeys,
   shouldClearKeyOnFactoryReset,
 } from './core/sync';
+import {
+  buildGhOtaSources,
+  compareOtaUpdate,
+  extractOtaBuildShaFromHtml,
+  injectOtaBootGuard,
+  isValidBundledAppHtml,
+  parseGhRepoSpec,
+  shouldBootCachedOta,
+  validateGhBranch,
+} from './core/otaUpdater';
 import type { AppData } from './core/types';
 import {
   buildDownloadOptions,
@@ -1202,4 +1212,95 @@ test('collectFactoryResetKeys selects all app storage keys and preserves unrelat
   assert.equal(cleared.includes('otherAppPreference'), false);
   assert.equal(shouldClearKeyOnFactoryReset(''), false);
   assert.equal(cleared.length, sampleKeys.length - 2);
+});
+
+test('otaUpdater parses repo specs, validates branches, and orders single-file HTML sources', () => {
+  assert.equal(parseGhRepoSpec('mohammadmh44/ytmangheymo3935public'), 'mohammadmh44/ytmangheymo3935public');
+  assert.equal(parseGhRepoSpec('https://github.com/owner/repo.git/'), 'owner/repo');
+  assert.equal(parseGhRepoSpec('github.com/owner/repo/tree/main'), 'owner/repo');
+  assert.equal(parseGhRepoSpec('invalid-repo'), null);
+  assert.equal(parseGhRepoSpec('../evil'), null);
+
+  assert.equal(validateGhBranch(''), 'main');
+  assert.equal(validateGhBranch('offline-build'), 'offline-build');
+  assert.equal(validateGhBranch('feat/mobile'), 'feat/mobile');
+  assert.equal(validateGhBranch('bad..branch'), null);
+  assert.equal(validateGhBranch('has space'), null);
+
+  const sources = buildGhOtaSources('owner/repo', 'main');
+  assert.equal(sources[0].branch, 'offline-build');
+  assert.equal(sources[0].path, 'index.html');
+  assert.equal(sources.some(s => s.path === 'dist/index.html'), true);
+  assert.equal(sources.some(s => s.kind === 'release'), true);
+});
+
+test('otaUpdater validates bundled HTML, rejects raw Vite index.html, and prevents boot loops', () => {
+  const rawVite = '<!DOCTYPE html><html><head></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>';
+  assert.equal(isValidBundledAppHtml(rawVite, 100).ok, false);
+
+  const bundled = `<!DOCTYPE html><html><head><meta name="ym-build-sha" content="abcdef123456" /></head><body><div id="root"></div><script type="module">${'x'.repeat(1200)}</script></body></html>`;
+  const ok = isValidBundledAppHtml(bundled, 1000);
+  assert.equal(ok.ok, true);
+  assert.equal(extractOtaBuildShaFromHtml(bundled), 'abcdef123456');
+
+  assert.equal(compareOtaUpdate('abcdef1', 'abcdef123456'), false);
+  assert.equal(compareOtaUpdate('abcdef123456', '999999999999'), true);
+  assert.equal(compareOtaUpdate('', 'abcdef123456'), true);
+
+  const guarded = injectOtaBootGuard(bundled, '999999999999');
+  assert.equal(guarded.includes('window.__YM_OTA_BOOTED__="999999999999"'), true);
+  assert.equal(extractOtaBuildShaFromHtml(guarded), '999999999999');
+
+  // Loop guard & safe mode checks
+  assert.equal(shouldBootCachedOta({
+    protocol: 'file:',
+    search: '',
+    hash: '',
+    currentBootedSha: '',
+    cachedSha: '999999999999',
+    cachedInstalledOn: 'file:',
+    currentOrigin: 'file:',
+    fileBuildSha: 'abcdef123456',
+    autoBootEnabled: false,
+  }), true);
+
+  assert.equal(shouldBootCachedOta({
+    protocol: 'file:',
+    search: '?safe=1',
+    hash: '',
+    currentBootedSha: '',
+    cachedSha: '999999999999',
+    cachedInstalledOn: 'file:',
+    currentOrigin: 'file:',
+    fileBuildSha: 'abcdef123456',
+    autoBootEnabled: true,
+  }), false);
+
+  assert.equal(shouldBootCachedOta({
+    protocol: 'file:',
+    search: '',
+    hash: '',
+    currentBootedSha: '999999999999',
+    cachedSha: '999999999999',
+    cachedInstalledOn: 'file:',
+    currentOrigin: 'file:',
+    fileBuildSha: '',
+    autoBootEnabled: true,
+  }), false);
+
+  assert.equal(shouldBootCachedOta({
+    protocol: 'https:',
+    search: '',
+    hash: '',
+    currentBootedSha: '',
+    cachedSha: '999999999999',
+    cachedInstalledOn: 'https://other.example',
+    currentOrigin: 'https://mine.example',
+    fileBuildSha: '',
+    autoBootEnabled: true,
+  }), false);
+
+  // New OTA storage keys are cleaned on factory reset
+  const otaKeys = collectFactoryResetKeys(['ymOtaMeta', 'ymUpdaterAutoCheck', 'ymUpdaterToken', 'keepMe']);
+  assert.deepEqual(otaKeys, ['ymOtaMeta', 'ymUpdaterAutoCheck', 'ymUpdaterToken']);
 });

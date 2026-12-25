@@ -59,6 +59,12 @@ import {
 } from '../lib/fileSync';
 import { FirebaseCloudController, type CloudSyncStatus } from '../lib/firebase';
 import { LANG_STORAGE_KEY, loadSavedLang } from '../lib/i18n';
+import {
+  checkGitHubOtaUpdate,
+  clearOtaCache,
+  downloadAndSaveOtaUpdate,
+  loadOtaConfig,
+} from '../lib/otaUpdater';
 import { fetchPlaylistMeta, fetchVideosMetaSmart, isHttpOrigin } from '../lib/youtubeApi';
 
 const STORAGE_DATA_KEY = 'youtubeManagerData';
@@ -814,6 +820,28 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const gistCfg = loadGistConfig();
       if (gistCfg.auto && gistCfg.token && gistCfg.gistId) {
         gistSyncNow(false);
+      }
+      const otaCfg = loadOtaConfig();
+      if (otaCfg.autoCheck && otaCfg.repo.trim()) {
+        checkGitHubOtaUpdate({
+          repo: otaCfg.repo,
+          branch: otaCfg.branch,
+          token: otaCfg.token,
+        })
+          .then(res => {
+            if (!res.updateAvailable) return;
+            if (res.hasPrebuiltHtml) {
+              return downloadAndSaveOtaUpdate({
+                repo: otaCfg.repo,
+                branch: otaCfg.branch,
+                token: otaCfg.token,
+              }).then(() => {
+                toast('🆕 نسخه جدید دریافت و ذخیره شد — در باز شدن بعدی یا با ریلود فعال می‌شود');
+              });
+            }
+            toast('🆕 نسخه جدید در GitHub پیدا شد — از تب تنظیمات بررسی کنید');
+          })
+          .catch(() => {});
       }
     }, 300);
 
@@ -2204,6 +2232,7 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch {}
 
     await clearLocalFileSyncHandles();
+    await clearOtaCache();
 
     const fresh = normalizeAppData({});
     historyUndoRef.current = [];

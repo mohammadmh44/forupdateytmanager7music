@@ -7,6 +7,17 @@ import {
   shareLibraryJson,
 } from '../lib/fileSync';
 import {
+  applyOtaHtmlNow,
+  checkGitHubOtaUpdate,
+  downloadAndSaveOtaUpdate,
+  exportStandaloneIndexHtml,
+  loadOtaConfig,
+  loadOtaMeta,
+  revertOtaToBase,
+  saveOtaConfig,
+  type OtaMeta,
+} from '../lib/otaUpdater';
+import {
   getStoredApiKey,
   getStoredDlEndpoint,
   isHttpOrigin,
@@ -45,21 +56,12 @@ export const SettingsTab: React.FC = () => {
   const [apiKeyInput, setApiKeyInput] = useState(() => getStoredApiKey());
   const [dlEndpointInput, setDlEndpointInput] = useState(() => getStoredDlEndpoint());
 
-  const [updRepo, setUpdRepo] = useState(() => {
-    try {
-      return localStorage.getItem('ymUpdaterRepo') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [updBranch, setUpdBranch] = useState(() => {
-    try {
-      return localStorage.getItem('ymUpdaterBranch') || 'main';
-    } catch {
-      return 'main';
-    }
-  });
-  const [updToken, setUpdToken] = useState('');
+  const initialOta = loadOtaConfig();
+  const [updRepo, setUpdRepo] = useState(initialOta.repo);
+  const [updBranch, setUpdBranch] = useState(initialOta.branch);
+  const [updToken, setUpdToken] = useState(initialOta.token);
+  const [updAutoCheck, setUpdAutoCheck] = useState(initialOta.autoCheck);
+  const [otaMeta, setOtaMeta] = useState<OtaMeta | null>(() => loadOtaMeta());
   const [updLocal, setUpdLocal] = useState<{
     sha: string;
     version: string;
@@ -73,6 +75,8 @@ export const SettingsTab: React.FC = () => {
     latestMessage: string;
     latestDate: string;
     author: string;
+    hasPrebuiltHtml?: boolean;
+    sourceLabel?: string;
   } | null>(null);
   const [updMsg, setUpdMsg] = useState<{ text: string; ok: boolean; needsReload?: boolean } | null>(
     null
@@ -99,11 +103,8 @@ export const SettingsTab: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const saveUpdaterPrefs = (repo: string, branch: string) => {
-    try {
-      localStorage.setItem('ymUpdaterRepo', repo.trim());
-      localStorage.setItem('ymUpdaterBranch', branch.trim() || 'main');
-    } catch {}
+  const saveUpdaterPrefs = (repo: string, branch: string, token = updToken, autoCheck = updAutoCheck) => {
+    saveOtaConfig({ repo, branch, token, autoCheck });
   };
 
   const handleCheckUpdate = async () => {
@@ -111,40 +112,28 @@ export const SettingsTab: React.FC = () => {
       setUpdMsg({ text: 'ابتدا نام ریپازیتوری را به شکل owner/repo وارد کنید.', ok: false });
       return;
     }
-    saveUpdaterPrefs(updRepo, updBranch);
+    saveUpdaterPrefs(updRepo, updBranch, updToken, updAutoCheck);
     setUpdBusy(true);
     setUpdMsg({ text: '⏳ در حال بررسی آخرین نسخه در GitHub...', ok: true });
     try {
-      const r = await fetch('/api/app-update/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          repo: updRepo.trim(),
-          branch: updBranch.trim() || 'main',
-          token: updToken.trim(),
-        }),
+      // Direct browser GitHub API check works on Android, iOS, file://, and desktop without any server!
+      const d = await checkGitHubOtaUpdate({
+        repo: updRepo.trim(),
+        branch: updBranch.trim() || 'main',
+        token: updToken.trim(),
+        currentSha: otaMeta?.sha || updLocal?.sha || undefined,
       });
-      const d = await r.json();
-      if (!r.ok) {
-        setUpdMsg({ text: '❌ ' + (d?.error || 'بررسی ناموفق بود'), ok: false });
-        return;
-      }
       setUpdCheckRes(d);
-      setUpdLocal(prev => ({
-        sha: d.currentSha || prev?.sha || '',
-        version: d.version || prev?.version || '',
-        hasGit: Boolean(d.hasGit),
-        isBuilt: Boolean(d.isBuilt),
-        updatedAt: prev?.updatedAt,
-      }));
       setUpdMsg({
         text: d.updateAvailable
-          ? `🆕 نسخه جدید پیدا شد (${String(d.latestSha).slice(0, 7)}): ${d.latestMessage}`
+          ? d.hasPrebuiltHtml
+            ? `🆕 نسخه جدید آماده است (${String(d.latestSha).slice(0, 7)}): ${d.latestMessage}`
+            : `🆕 کامیت جدید پیدا شد (${String(d.latestSha).slice(0, 7)}): ${d.latestMessage} — فایل آماده index.html هنوز روی گیت‌هاب ساخته نشده`
           : `✅ برنامه روی آخرین نسخه است (${String(d.latestSha).slice(0, 7)})`,
         ok: true,
       });
     } catch (e: any) {
-      setUpdMsg({ text: '❌ خطا در ارتباط با سرور: ' + (e?.message || e), ok: false });
+      setUpdMsg({ text: '❌ ' + (e?.message || 'بررسی ناموفق بود'), ok: false });
     } finally {
       setUpdBusy(false);
     }
@@ -155,13 +144,43 @@ export const SettingsTab: React.FC = () => {
       setUpdMsg({ text: 'ابتدا نام ریپازیتوری (owner/repo) را وارد کنید.', ok: false });
       return;
     }
-    saveUpdaterPrefs(updRepo, updBranch);
+    saveUpdaterPrefs(updRepo, updBranch, updToken, updAutoCheck);
     setUpdBusy(true);
     setUpdMsg({
-      text: '⏳ در حال دریافت فایل‌ها از GitHub، نصب وابستگی‌ها و بیلد جدید (ممکن است چند ثانیه طول بکشد)...',
+      text: '⏳ در حال دریافت آخرین نسخه آماده از GitHub...',
       ok: true,
     });
     try {
+      // 1) Try pure client-side OTA update first (works everywhere including Android & file://)
+      try {
+        const record = await downloadAndSaveOtaUpdate({
+          repo: updRepo.trim(),
+          branch: updBranch.trim() || 'main',
+          token: updToken.trim(),
+        });
+        setOtaMeta(record);
+        setUpdCheckRes(null);
+        setUpdMsg({
+          text: `✅ نسخه جدید (${record.sha.slice(0, 7)}) ذخیره شد و همین حالا اعمال می‌شود!`,
+          ok: true,
+          needsReload: true,
+        });
+        toast('✅ بروزرسانی کامل شد — در حال بارگذاری نسخه جدید');
+        setTimeout(() => {
+          applyOtaHtmlNow(record.html, record.sha);
+        }, 450);
+        return;
+      } catch (otaErr: any) {
+        // 2) If running behind local/web Node server and prebuilt file isn't on GitHub yet, fall back to server updater
+        if (!isHttpOrigin()) {
+          throw otaErr;
+        }
+        setUpdMsg({
+          text: '⏳ فایل آماده آفلاین روی گیت‌هاب نبود؛ در حال دریافت و بیلد از طریق سرور...',
+          ok: true,
+        });
+      }
+
       const r = await fetch('/api/app-update/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -265,32 +284,14 @@ export const SettingsTab: React.FC = () => {
   };
 
   const handleDownloadOfflineHtml = async () => {
-    if (!isHttpOrigin()) {
-      toast('شما هم‌اکنون در نسخه آفلاین هستید');
-      return;
-    }
     if (offlineHtmlBusy) return;
     setOfflineHtmlBusy(true);
-    toast('⏳ در حال آماده‌سازی فایل تک‌صفحه آفلاین (HTML)...');
+    toast('⏳ در حال آماده‌سازی فایل مستقل index.html...');
     try {
-      const res = await fetch('/api/offline-html');
-      if (!res.ok) {
-        const err = await res.json().catch(() => null);
-        toast('❌ ' + (err?.error || 'ساخت فایل آفلاین ناموفق بود'));
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'YouTube-Manager-Offline.html';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-      toast('✅ فایل آفلاین آماده شد — با دابل‌کلیک در مرورگر ویندوز یا گوشی باز می‌شود');
+      await exportStandaloneIndexHtml();
+      toast('✅ فایل آماده index.html دانلود شد — روی اندروید، آیفون و لپ‌تاپ مستقیم باز می‌شود');
     } catch {
-      toast('❌ خطا در دریافت نسخه آفلاین');
+      toast('❌ خطا در ساخت یا دانلود index.html');
     } finally {
       setOfflineHtmlBusy(false);
     }
@@ -379,19 +380,17 @@ export const SettingsTab: React.FC = () => {
             >
               📲 ارسال / اشتراک فایل همگام‌سازی
             </button>
-            {isHttpOrigin() && (
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={offlineHtmlBusy}
-                onClick={handleDownloadOfflineHtml}
-                title="دانلود یک فایل HTML مستقل که روی کامپیوتر و موبایل بدون سرور (حتی با دابل‌کلیک) باز می‌شود"
-              >
-                {offlineHtmlBusy
-                  ? '⏳ در حال ساخت HTML آفلاین...'
-                  : '🌐 دانلود نسخه تک‌فایل آفلاین (HTML)'}
-              </button>
-            )}
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={offlineHtmlBusy}
+              onClick={handleDownloadOfflineHtml}
+              title="دانلود یک فایل آماده index.html که روی اندروید، آیفون، ویندوز و مک بدون نصب و سرور باز می‌شود"
+            >
+              {offlineHtmlBusy
+                ? '⏳ در حال ساخت index.html...'
+                : '🌐 دانلود نسخه آماده index.html'}
+            </button>
           </div>
 
           <div className="sync-sub-box">
@@ -596,48 +595,69 @@ export const SettingsTab: React.FC = () => {
           </div>
         </div>
 
-        {/* Section 5: GitHub App Self-Updater & ZIP Run Guide */}
+        {/* Section 5: GitHub Direct Self-Updater (Works on Android, Desktop & Offline index.html!) */}
         <div className="section gh-updater-box">
-          <h3>۵. بروزرسانی خودکار برنامه از GitHub (جایگزین دانلود دستی ZIP)</h3>
+          <h3>۵. بروزرسانی خودکار برنامه از GitHub (روی اندروید، لپ‌تاپ و وب)</h3>
           <p style={{ fontSize: 13.5, opacity: 0.88, margin: '4px 0 10px', lineHeight: 1.75 }}>
-            اگر تغییرات جدید را در AI Studio داخل ریپازیتوری <b>GitHub</b> خودتان پوش می‌کنید، با یک
-            کلیک همین‌جا نسخه جدید را دریافت و بیلد کنید تا دیگر نیاز به دانلود و اکسترکت دوباره
-            ZIP نباشد.
+            بدون نیاز به سرور، ترمینال یا فایل‌های اجرایی: کافی است آدرس ریپوی <b>GitHub</b> خود
+            را یک‌بار اینجا ذخیره کنید تا برنامه حتی داخل فایل مستقل <code>index.html</code> روی
+            <b> اندروید و لپ‌تاپ</b> مستقیم خودش را از گیت‌هاب بروز کند و در حافظه مرورگر نگه
+            دارد.
           </p>
           <div className="gh-note-box">
-            <b>💡 چرا فایل index.html داخل ZIP باز نمی‌شود؟</b> فایل <code>index.html</code> خام
-            داخل ZIP فقط ورودی کد سورس است و به‌تنهایی روی <code>file://</code> صفحه سفید می‌شود.
-            برای باز کردن مستقیم روی کامپیوتر یا گوشی با دابل‌کلیک، از دکمه{' '}
-            <b>«🌐 دانلود نسخه تک‌فایل آفلاین (HTML)»</b> استفاده کنید؛ یا در پوشه ZIP دستور{' '}
-            <code dir="ltr">npm install &amp;&amp; npm run build</code> را بزنید (خروجی{' '}
-            <code>dist/index.html</code> کاملاً تک‌فایل و آفلاین است) یا با{' '}
-            <code dir="ltr">npm start</code> روی لوکال اجرا کنید.
+            <b>💡 چطور همیشه بدون دردسر اجرا شود؟</b> با دکمه زیر یک فایل آماده{' '}
+            <code dir="ltr">index.html</code> دانلود کنید و روی هر دستگاهی (گوشی یا کامپیوتر) مستقیم
+            با مرورگر باز کنید. هر بار تغییری در گیت‌هاب Push کنید، GitHub Actions به‌صورت خودکار
+            فایل آماده را در شاخه <code dir="ltr">offline-build</code> می‌سازد تا این بخش درجا آن
+            را دریافت و جایگزین کند.
           </div>
-          {isHttpOrigin() && (
-            <div style={{ marginTop: 10 }}>
+          <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="success"
+              disabled={offlineHtmlBusy}
+              onClick={handleDownloadOfflineHtml}
+            >
+              {offlineHtmlBusy
+                ? '⏳ در حال ساخت index.html...'
+                : '📦 دانلود فایل آماده تک‌صفحه (index.html)'}
+            </button>
+            {otaMeta && (
               <button
                 type="button"
-                className="success"
-                disabled={offlineHtmlBusy}
-                onClick={handleDownloadOfflineHtml}
+                className="outline"
+                disabled={updBusy}
+                onClick={async () => {
+                  await revertOtaToBase();
+                }}
               >
-                {offlineHtmlBusy
-                  ? '⏳ در حال ساخت فایل تک‌صفحه آفلاین...'
-                  : '📦 دانلود فایل آماده تک‌صفحه آفلاین (YouTube-Manager-Offline.html)'}
+                ↩️ بازگشت به نسخه پایه
               </button>
-            </div>
-          )}
+            )}
+          </div>
 
-          {updLocal && (
+          {(otaMeta || updLocal) && (
             <div style={{ fontSize: 12.5, opacity: 0.85, marginTop: 10 }}>
-              نسخه فعلی: <b>v{updLocal.version}</b>
-              {updLocal.sha ? (
+              {otaMeta ? (
                 <>
-                  {' '}
-                  · کامیت: <code dir="ltr">{updLocal.sha.slice(0, 7)}</code>
+                  نسخه کش‌شده روی این دستگاه:{' '}
+                  <code dir="ltr">{otaMeta.sha.slice(0, 7)}</code> · منبع:{' '}
+                  <code dir="ltr">{otaMeta.source}</code> ·{' '}
+                  {Math.round(otaMeta.sizeBytes / 1024)} KB ·{' '}
+                  {otaMeta.updatedAt.slice(0, 10)}
+                </>
+              ) : updLocal ? (
+                <>
+                  نسخه فعلی: <b>v{updLocal.version}</b>
+                  {updLocal.sha ? (
+                    <>
+                      {' '}
+                      · کامیت: <code dir="ltr">{updLocal.sha.slice(0, 7)}</code>
+                    </>
+                  ) : null}
+                  {updLocal.updatedAt ? <> · آخرین بروزرسانی: {updLocal.updatedAt.slice(0, 10)}</> : null}
                 </>
               ) : null}
-              {updLocal.updatedAt ? <> · آخرین بروزرسانی: {updLocal.updatedAt.slice(0, 10)}</> : null}
             </div>
           )}
 
@@ -646,7 +666,7 @@ export const SettingsTab: React.FC = () => {
               type="text"
               value={updRepo}
               onChange={e => setUpdRepo(e.target.value)}
-              placeholder="owner/repo (مثلاً ali/youtube-manager)"
+              placeholder="owner/repo (یا لینک کامل GitHub)"
               aria-label="نام ریپازیتوری GitHub"
               style={{ flex: '2 1 210px', direction: 'ltr' }}
             />
@@ -668,11 +688,38 @@ export const SettingsTab: React.FC = () => {
             />
           </div>
 
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              marginTop: 8,
+              fontSize: 12.5,
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={updAutoCheck}
+              onChange={e => {
+                const checked = e.target.checked;
+                setUpdAutoCheck(checked);
+                saveUpdaterPrefs(updRepo, updBranch, updToken, checked);
+                toast(
+                  checked
+                    ? 'بررسی خودکار آپدیت هنگام باز شدن برنامه فعال شد'
+                    : 'بررسی خودکار آپدیت غیرفعال شد'
+                );
+              }}
+            />
+            بررسی و دریافت خودکار نسخه جدید هنگام باز شدن برنامه (روی اندروید و لپ‌تاپ)
+          </label>
+
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
             <button
               type="button"
               className="outline"
-              disabled={updBusy || !isHttpOrigin()}
+              disabled={updBusy}
               onClick={handleCheckUpdate}
             >
               🔍 بررسی نسخه جدید
@@ -680,7 +727,7 @@ export const SettingsTab: React.FC = () => {
             <button
               type="button"
               className="btn-primary"
-              disabled={updBusy || !isHttpOrigin()}
+              disabled={updBusy}
               onClick={handleApplyUpdate}
             >
               🚀 دریافت و بروزرسانی خودکار برنامه
@@ -696,17 +743,16 @@ export const SettingsTab: React.FC = () => {
             )}
           </div>
 
-          {!isHttpOrigin() && (
-            <div style={{ fontSize: 12.5, opacity: 0.75, marginTop: 8 }}>
-              برای بروزرسانی خودکار، اپ را از طریق سرور محلی (<code dir="ltr">npm start</code>) یا
-              دامنه وب باز کنید.
-            </div>
-          )}
-
           {updCheckRes && (
             <div style={{ fontSize: 12.5, opacity: 0.82, marginTop: 8 }}>
-              آخرین کامیت گیت‌هاب: <code dir="ltr">{updCheckRes.latestSha.slice(0, 7)}</code> ·{' '}
+              آخرین نسخه گیت‌هاب: <code dir="ltr">{updCheckRes.latestSha.slice(0, 7)}</code> ·{' '}
               {updCheckRes.latestMessage} {updCheckRes.author ? `(${updCheckRes.author})` : ''}
+              {updCheckRes.sourceLabel ? (
+                <>
+                  {' '}
+                  · فایل: <code dir="ltr">{updCheckRes.sourceLabel}</code>
+                </>
+              ) : null}
             </div>
           )}
 

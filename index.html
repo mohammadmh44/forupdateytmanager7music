@@ -20,6 +20,57 @@
       } catch (e) {}
     })();
   </script>
+  <script>
+    (function () {
+      try {
+        if (window.__YM_OTA_BOOTED__) return;
+        var s = (location.search || '').toLowerCase();
+        var h = (location.hash || '').toLowerCase();
+        if (s.indexOf('safe=1') !== -1 || h.indexOf('no-ota') !== -1) return;
+        if (typeof indexedDB === 'undefined') return;
+        var isFile = location.protocol === 'file:';
+        var autoCheck = false;
+        var meta = null;
+        try {
+          autoCheck = localStorage.getItem('ymUpdaterAutoCheck') === 'true';
+          var rawMeta = localStorage.getItem('ymOtaMeta');
+          if (rawMeta) meta = JSON.parse(rawMeta);
+        } catch (e) {}
+        if (!meta || !meta.sha) return;
+        if (!isFile && !(autoCheck && meta.installedOn && meta.installedOn === location.origin)) return;
+        var fileMeta = document.querySelector('meta[name="ym-build-sha"]');
+        var fileSha = fileMeta ? (fileMeta.getAttribute('content') || '') : '';
+        if (fileSha && fileSha.toLowerCase() === String(meta.sha).toLowerCase()) return;
+        var req = indexedDB.open('ym_ota', 1);
+        req.onupgradeneeded = function () {
+          try {
+            if (!req.result.objectStoreNames.contains('bundle')) {
+              req.result.createObjectStore('bundle');
+            }
+          } catch (e) {}
+        };
+        req.onsuccess = function () {
+          try {
+            var db = req.result;
+            if (!db.objectStoreNames.contains('bundle')) return;
+            var tx = db.transaction('bundle', 'readonly');
+            var g = tx.objectStore('bundle').get('active');
+            g.onsuccess = function () {
+              var rec = g.result;
+              if (!rec || !rec.html || !rec.sha) return;
+              if (window.__YM_OTA_BOOTED__ === rec.sha) return;
+              if (!isFile && rec.installedOn !== location.origin) return;
+              if (typeof rec.html !== 'string' || rec.html.indexOf('id="root"') === -1) return;
+              window.__YM_OTA_BOOTED__ = String(rec.sha);
+              document.open();
+              document.write(rec.html);
+              document.close();
+            };
+          } catch (e) {}
+        };
+      } catch (e) {}
+    })();
+  </script>
 </head>
 <body>
   <div id="root"></div>
@@ -31,10 +82,10 @@
     <p style="margin:0 0 10px">
       فایل <code dir="ltr">index.html</code> داخل ZIP کد خام برنامه است و مرورگر به‌خاطر محدودیت امنیتی <code dir="ltr">file://</code> اجازه اجرای مستقیم کدهای TypeScript/React را بدون بیلد نمی‌دهد.
     </p>
-    <p style="margin:0 0 10px"><b>دو روش ساده برای اجرای کامل و آفلاین روی لپ‌تاپ یا موبایل:</b></p>
+    <p style="margin:0 0 10px"><b>ساده‌ترین راه برای اجرای مستقیم روی هر گوشی یا لپ‌تاپ:</b></p>
     <ol style="margin:0 0 12px;padding-inline-start:20px">
-      <li>در همین برنامه (نسخه وب/Preview) به تب <b>⚙️ تنظیمات</b> بروید و دکمه <b>«🌐 دانلود نسخه تک‌فایل آفلاین (HTML)»</b> را بزنید؛ فایل دانلودشده (<code dir="ltr">YouTube-Manager-Offline.html</code>) بدون نیاز به سرور یا نصب، با دابل‌کلیک در هر مرورگر باز می‌شود.</li>
-      <li>یا داخل پوشه ZIP روی ویندوز فایل <code dir="ltr" style="background:#111;padding:2px 6px;border-radius:4px">Start-Offline.bat</code> را دابل‌کلیک کنید (یا دستور <code dir="ltr" style="background:#111;padding:2px 6px;border-radius:4px">npm install &amp;&amp; npm run build</code> را بزنید) و سپس فایل آماده <code dir="ltr">dist/index.html</code> را باز کنید.</li>
+      <li>در همین برنامه (نسخه وب/Preview) به تب <b>⚙️ تنظیمات</b> بروید و دکمه <b>«🌐 دانلود نسخه آماده index.html»</b> را بزنید؛ فقط همان یک فایل بدون هیچ نصب یا سروری روی اندروید، آیفون، ویندوز و مک باز می‌شود.</li>
+      <li>بعد از باز کردن همان فایل <code dir="ltr">index.html</code> روی موبایل یا لپ‌تاپ، در بخش <b>⚙️ تنظیمات ← بروزرسانی خودکار از GitHub</b> می‌توانید آدرس ریپوی گیت‌هاب خود را وارد کنید تا بدون دانلود دستی، مستقیم داخل مرورگر خودش را بروز کند.</li>
     </ol>
   </div>
   <noscript>
