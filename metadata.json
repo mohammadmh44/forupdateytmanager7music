@@ -1,0 +1,8 @@
+{
+  "name": "YouTube Manager",
+  "description": "مدیریت لینک‌ها، پیش‌نمایش، آرشیو چندگروهی، صف‌های تماشا و پلی‌لیست‌های یوتیوب",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

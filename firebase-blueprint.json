@@ -1,0 +1,216 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile and sync metadata",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name",
+          "maxLength": 150
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "User profile avatar URL",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "createdAt", "updatedAt"]
+    },
+    "LibraryMeta": {
+      "title": "LibraryMeta",
+      "description": "User YouTube Manager categories, icons, colors, and queue metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "version": {
+          "type": "string",
+          "description": "Schema version",
+          "minLength": 1,
+          "maxLength": 20
+        },
+        "categories": {
+          "type": "array",
+          "description": "Ordered list of category names (max 200)"
+        },
+        "categoryColors": {
+          "type": "object",
+          "description": "Map of category name to hex color"
+        },
+        "categoryIcons": {
+          "type": "object",
+          "description": "Map of category name to custom emoji/icon"
+        },
+        "channelCategories": {
+          "type": "array",
+          "description": "Ordered list of channel category names (max 200)"
+        },
+        "channelCategoryColors": {
+          "type": "object",
+          "description": "Map of channel category name to hex color"
+        },
+        "channelCategoryIcons": {
+          "type": "object",
+          "description": "Map of channel category name to custom emoji/icon"
+        },
+        "lastCategory": {
+          "type": "string",
+          "description": "Most recently used category name",
+          "maxLength": 80
+        },
+        "activeQueue": {
+          "type": "string",
+          "description": "Currently active watch queue ID",
+          "maxLength": 128
+        },
+        "queuesMeta": {
+          "type": "array",
+          "description": "List of queue headers ({id, name}, max 100)"
+        },
+        "syncRevision": {
+          "type": "number",
+          "description": "Monotonic client sync revision counter"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "version",
+        "categories",
+        "categoryColors",
+        "categoryIcons",
+        "lastCategory",
+        "activeQueue",
+        "queuesMeta",
+        "syncRevision",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncBucket": {
+      "title": "SyncBucket",
+      "description": "Bounded shard of saved videos, preview queue, playlists, queue items, channels, or watch progress",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "description": "Shard type",
+          "enum": ["saved", "preview", "playlists", "progress", "queues", "channels", "deleted"]
+        },
+        "bucketIndex": {
+          "type": "number",
+          "description": "Zero-based shard index"
+        },
+        "queueId": {
+          "type": "string",
+          "description": "Queue ID when kind is queues, empty string otherwise",
+          "maxLength": 128
+        },
+        "items": {
+          "type": "array",
+          "description": "List of video or playlist objects in this shard (max 200)"
+        },
+        "progressMap": {
+          "type": "object",
+          "description": "Map of videoId to progress integer 0-100 (max 1500 entries)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "ownerId",
+        "kind",
+        "bucketIndex",
+        "queueId",
+        "items",
+        "progressMap",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectionHealth": {
+      "title": "ConnectionHealth",
+      "description": "Startup Firestore server connectivity check document",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "description": "Health status label",
+          "maxLength": 32
+        }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile containing PII (email, displayName, photoURL)"
+    },
+    "/users/{userId}/meta/{docId}": {
+      "schema": { "$ref": "#/entities/LibraryMeta" },
+      "description": "User library settings, categories, custom icons, colors, and queue headers (docId = library)"
+    },
+    "/users/{userId}/syncBuckets/{bucketId}": {
+      "schema": { "$ref": "#/entities/SyncBucket" },
+      "description": "Bounded shards holding user videos, preview queue, playlists, queues, and watch progress"
+    },
+    "/test/connection": {
+      "schema": { "$ref": "#/entities/ConnectionHealth" },
+      "description": "Startup server connectivity probe document"
+    }
+  }
+}
